@@ -363,6 +363,33 @@ let
         threshold = optional score "Detection confidence threshold (face_recognition.threshold).";
       };
 
+      watchdog = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Restart Frigate when it hangs. Frigate can wedge with its container
+            still running: a camera's capture process exits and is never
+            restarted, or the embeddings process behind face recognition stops
+            answering ("Could not process request. Try restarting Frigate."). A
+            container that never exits is not restarted by systemd, so every
+            minute frigate-watchdog checks the API, each camera's frame rate and
+            (with faceRecognition) that recognition answers, and restarts
+            Frigate once a problem has lasted `minutes`. At most one restart an
+            hour, so a camera that is really off does not keep restarting it.
+          '';
+        };
+        minutes = mkOption {
+          type = types.ints.positive;
+          default = 10;
+          description = ''
+            How long a problem must last before the watchdog restarts Frigate.
+            Also how long after a start it leaves Frigate alone: a fresh start
+            has no frames and no recognizer for a while.
+          '';
+        };
+      };
+
       retention = {
         motionDays = mkOption {
           type = types.ints.unsigned;
@@ -790,6 +817,112 @@ in
       timerConfig = {
         OnBootSec = "10min";
         OnUnitActiveSec = "5min";
+      };
+    };
+
+    # ---------------------------------------------------------------------------
+    # Watchdog
+    # ---------------------------------------------------------------------------
+    # Frigate (0.18) can hang with its container still running, which systemd
+    # cannot see. On 2026-11-29 a camera blip at 12:00 left c1's capture thread
+    # dead for almost seven hours (every 10 s: "Too many unprocessed recording
+    # segments"), and face recognition answered 500 "Could not process
+    # request". A restart fixed both. This checks every minute and restarts
+    # Frigate once a problem has lasted watchdog.minutes:
+    #   - the API does not answer;
+    #   - a camera reports 0 fps;
+    #   - face recognition answers 500 "Could not process request" to a blank
+    #     picture. A live recognizer answers it 400 "No face was detected", so
+    #     no face, and no file on the Pi, is needed.
+    # Never within watchdog.minutes + 5 of a start, and at most once an hour.
+    systemd.services.frigate-watchdog = lib.mkIf cfg.watchdog.enable {
+      description = "Restart Frigate when it hangs";
+      path = [
+        pkgs.curl
+        pkgs.jq
+        pkgs.coreutils
+        pkgs.gnugrep
+        pkgs.systemd
+      ];
+      script = ''
+          unit=podman-frigate.service
+          api=http://127.0.0.1:5000/api
+          state=/run/frigate-watchdog
+          limit=$(( ${toString cfg.watchdog.minutes} * 60 ))
+          now=$(date +%s)
+          mkdir -p "$state/problems"
+
+          if ! systemctl is-active --quiet "$unit"; then
+            rm -f "$state"/problems/*
+            exit 0
+          fi
+          started=$(date -d "$(systemctl show "$unit" -p ActiveEnterTimestamp --value)" +%s)
+          if [ $(( now - started )) -lt $(( limit + 300 )) ]; then
+            rm -f "$state"/problems/*
+            exit 0
+          fi
+
+          found=""
+          problem() { found="$found $1"; echo "$1: $2"; }
+
+          if stats=$(curl -sf -m 10 "$api/stats"); then
+            for cam in ${lib.escapeShellArgs (lib.attrNames cfg.cameras)}; do
+              fps=$(jq -r --arg c "$cam" '.cameras[$c].camera_fps // 0' <<<"$stats")
+              if [ "$fps" = 0 ] || [ "$fps" = 0.0 ]; then
+                problem "camera-$cam" "$cam reports 0 fps"
+              fi
+            done
+          else
+            problem api "the API does not answer"
+          fi
+        ${lib.optionalString cfg.faceRecognition.enable ''
+          base64 -d > "$state/probe.jpg" <<<'/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwAooooA/9k='
+          code=$(curl -s -m 30 -o "$state/face.txt" -w '%{http_code}' -X POST \
+            -F "file=@$state/probe.jpg" "$api/faces/recognize" || true)
+          if [ "$code" = 500 ] && grep -q "Could not process request" "$state/face.txt"; then
+            problem face "face recognition does not respond"
+          fi
+        ''}
+          # A problem that has gone clears its clock; one that persists keeps
+          # the time it was first seen.
+          for f in "$state"/problems/*; do
+            [ -e "$f" ] || continue
+            case " $found " in *" $(basename "$f") "*) ;; *) rm -f "$f" ;; esac
+          done
+          restart=""
+          for k in $found; do
+            [ -e "$state/problems/$k" ] || echo "$now" > "$state/problems/$k"
+            since=$(cat "$state/problems/$k")
+            if [ $(( now - since )) -ge "$limit" ]; then restart="$restart $k"; fi
+          done
+          [ -n "$restart" ] || exit 0
+
+          if [ -e "$state/last-restart" ] && [ $(( now - $(cat "$state/last-restart") )) -lt 3600 ]; then
+            echo "would restart Frigate for:$restart, but it was restarted less than an hour ago"
+            exit 0
+          fi
+          echo "restarting Frigate; stuck for ${toString cfg.watchdog.minutes}+ minutes:$restart"
+          echo "$now" > "$state/last-restart"
+          rm -f "$state"/problems/*
+          systemctl restart "$unit"
+      '';
+      serviceConfig = {
+        Type = "oneshot";
+        # Restarting a unit needs root. Nothing else does.
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+        RuntimeDirectory = "frigate-watchdog";
+        RuntimeDirectoryPreserve = "yes";
+      };
+    };
+
+    systemd.timers.frigate-watchdog = lib.mkIf cfg.watchdog.enable {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "15min";
+        OnUnitActiveSec = "1min";
       };
     };
 

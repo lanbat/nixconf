@@ -197,6 +197,31 @@ let
       failedAssertions (evalFrigate {
         allowNoCameras = true;
       }) == [ ];
+    # The watchdog restarts a hung Frigate (services/frigate.nix).
+    "watchdog: on by default, a timer every minute, checking every camera" =
+      let
+        c = evalFrigate twoCameras;
+        script = c.systemd.services.frigate-watchdog.script;
+      in
+      c.systemd.timers.frigate-watchdog.timerConfig.OnUnitActiveSec == "1min"
+      && lib.hasInfix "for cam in back front; do" script
+      && lib.hasInfix "limit=$(( 10 * 60 ))" script;
+    "watchdog: probes face recognition only when it is on" =
+      let
+        probe =
+          faces:
+          (evalFrigate (twoCameras // { faceRecognition.enable = faces; }))
+          .systemd.services.frigate-watchdog.script;
+      in
+      lib.hasInfix "/faces/recognize" (probe true) && !(lib.hasInfix "/faces/recognize" (probe false));
+    "watchdog: minutes sets how long a problem must last" =
+      lib.hasInfix "limit=$(( 3 * 60 ))"
+        (evalFrigate (twoCameras // { watchdog.minutes = 3; })).systemd.services.frigate-watchdog.script;
+    "watchdog: can be turned off" =
+      let
+        c = evalFrigate (twoCameras // { watchdog.enable = false; });
+      in
+      !(c.systemd.services ? frigate-watchdog) && !(c.systemd.timers ? frigate-watchdog);
     "a stream name used twice fails" =
       lib.any (lib.hasInfix "stream names used more than once: front")
         (

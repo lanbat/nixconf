@@ -332,6 +332,22 @@ Stash-VR listens on port 9666 of the server, which the firewall keeps closed, so
 a VR headset cannot reach it yet. Opening it means choosing how the headset
 authenticates, since Stash-VR has no login of its own.
 
+## Frigate watchdog
+
+Frigate can hang with its container still running (a camera's capture process dies and
+is never restarted, or face recognition stops answering), and systemd cannot see that.
+`frigate-watchdog` runs every minute (`services/frigate.nix`) and restarts Frigate once
+one of these has lasted `settings.watchdog.minutes` (10): the API does not answer, a
+camera reports 0 fps, or face recognition answers 500 "Could not process request" to a
+blank test picture. It leaves Frigate alone for that long after a start, and restarts it
+at most once an hour. What it saw and did is in the journal:
+
+```bash
+journalctl -u frigate-watchdog --since today
+```
+
+Turn it off with `lanbat.services.frigate.settings.watchdog.enable = false`.
+
 ## Jackett (qBittorrent search)
 
 Jackett is at `https://jackett.<domain>`, for `authentik Admins` only. It has one
