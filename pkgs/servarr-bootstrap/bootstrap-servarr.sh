@@ -162,6 +162,9 @@ add_indexer() {
       continue
     fi
     log "adding Jackett indexer ${name}"
+    # Radarr and Sonarr test an indexer before saving it and answer 400 when it
+    # fails (a tracker with no movie or TV categories, or one that is down). One
+    # such tracker must not fail the unit, or the deploy, so log it and go on.
     api -X POST "${SERVARR_URL}/api/v3/indexer" \
       -H 'Content-Type: application/json' \
       -d "$(jq -n \
@@ -183,7 +186,7 @@ add_indexer() {
             { name: "categories", value: $cats }
           ]
         }')" \
-      -o /dev/null
+      -o /dev/null || log "could not add Jackett indexer ${name} (rejected by ${APP}); skipping it"
   done < <(jq -r '.Indexers[] | [.ID, .Name] | @tsv' <<< "$trackers")
 }
 
