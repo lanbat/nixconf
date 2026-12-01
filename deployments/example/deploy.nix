@@ -206,13 +206,16 @@
         #       left = [ "light.hall_left" ];
         #       offAfterSeconds = 180;
         #     };
-        #     # Presence simulation: while everyone is away, these rooms' lights
-        #     # come on and go off in a random evening pattern. "Simulate
-        #     # presence" in Home Assistant is auto (starts after awayMinutes of
-        #     # everyone away), on or off; it stops when someone is home.
+        #     # Presence simulation: when none of the presence sensors (those of
+        #     # rooms and approach, and `sensors`) has been on for idleHours
+        #     # (24), these rooms' lights come on and go off in a random evening
+        #     # pattern. It suspends itself the moment a sensor turns on.
+        #     # "Simulate presence" in Home Assistant is auto, on or off.
         #     simulate = {
-        #       people = [ "sensor.lanbat_people_where_alex" ];
-        #       # awayMinutes = 120;
+        #       # idleHours = 24;
+        #       # manualSwitching = true;  # a wall-switched light counts as someone home
+        #       # sensors = [ "binary_sensor.living_room_presence_occupancy" ];
+        #       # people = [ "sensor.lanbat_people_where_alex" ];  # also need them away
         #       # lightsOutBy = "00:30";
         #       rooms.living = {
         #         lights = [ "light.living_room_lamp" ];

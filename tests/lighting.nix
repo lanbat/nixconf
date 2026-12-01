@@ -465,7 +465,7 @@ pkgs.runCommand "lighting-check" { inherit configCheck; } ''
       let
         s = (lt sim).simulate;
       in
-      s.awayMinutes == 120
+      s.idleHours == 24
       && s.lightsOutBy == "00:30"
       && s.rooms.living.from == "18:30"
       && s.rooms.living.until == "23:00"
@@ -491,24 +491,51 @@ pkgs.runCommand "lighting-check" { inherit configCheck; } ''
           && simByName "lighting simulating" != null
           && simGen.input_boolean ? lighting_sim_lit_living
         )
-    + expect "away: only a sensor reading away counts, and only after awayMinutes" (
+    + expect "idle: no sensor on, one reporting, for idleHours; unknown and unavailable are ignored" (
+      let
+        i = simByName "lighting idle";
+      in
+      i != null
+      && i.delay_on.hours == 24
+      && lib.hasInfix "binary_sensor.kitchen_presence_occupancy" i.state
+      && lib.hasInfix "states(s) == 'on'" i.state
+      && lib.hasInfix "not in ['unknown', 'unavailable']" i.state
+      && lib.hasInfix "ns.known and not ns.on" i.state
+    )
+    + expect "idle also watches the simulation's own sensors" (
+      let
+        g = ltLib.mkLighting {
+          cfg = (lt sim) // {
+            simulate = (lt sim).simulate // {
+              sensors = [ "binary_sensor.living_room_presence_occupancy" ];
+            };
+          };
+        };
+        i = lib.findFirst (e: e.name == "lighting idle") null (
+          lib.concatMap (b: b.binary_sensor or [ ]) g.template
+        );
+      in
+      lib.hasInfix "binary_sensor.living_room_presence_occupancy" i.state
+      && lib.hasInfix "binary_sensor.kitchen_presence_occupancy" i.state
+    )
+    + expect "away: only a sensor reading away counts, with no delay of its own" (
       let
         a = simByName "lighting away";
       in
       lib.hasInfix "sensor.lanbat_people_where_alex" a.state
       && lib.hasInfix "!= 'away'" a.state
-      && a.delay_on.minutes == 120
+      && !(a ? delay_on)
     )
-    + expect "simulating: forced on, or automatic and away and nobody in a monitored room" (
+    + expect "simulating: forced on, or automatic, idle and (with people) away" (
       let
         s = (simByName "lighting simulating").state;
       in
-      lib.hasInfix "mode == 'on'" s
-      && lib.hasInfix "mode == 'auto'" s
+      lib.hasInfix "is_state('input_select.lighting_simulation', 'on')" s
+      && lib.hasInfix "is_state('input_select.lighting_simulation', 'auto')" s
+      && lib.hasInfix "binary_sensor.lighting_idle" s
       && lib.hasInfix "binary_sensor.lighting_away" s
-      && lib.hasInfix "binary_sensor.kitchen_presence_occupancy" s
     )
-    + expect "with nobody to watch, only the manual mode simulates" (
+    + expect "without people the away sensor is not made and idle alone decides" (
       let
         g = ltLib.mkLighting {
           cfg = (lt sim) // {
@@ -518,9 +545,79 @@ pkgs.runCommand "lighting-check" { inherit configCheck; } ''
           };
         };
         sens = lib.concatMap (b: b.binary_sensor or [ ]) g.template;
+        s = (lib.findFirst (e: e.name == "lighting simulating") null sens).state;
       in
       !(lib.any (e: e.name == "lighting away") sens)
-      && lib.hasInfix "and false and" (lib.findFirst (e: e.name == "lighting simulating") null sens).state
+      && lib.any (e: e.name == "lighting idle") sens
+      && lib.hasInfix "binary_sensor.lighting_idle" s
+      && !(lib.hasInfix "lighting_away" s)
+    )
+    + expect "with no presence sensor at all, only the manual mode simulates" (
+      let
+        g = ltLib.mkLighting {
+          cfg = (lt sim) // {
+            rooms = { };
+            simulate = (lt sim).simulate // {
+              manualSwitching = false;
+            };
+          };
+        };
+        sens = lib.concatMap (b: b.binary_sensor or [ ]) g.template;
+      in
+      !(lib.any (e: e.name == "lighting idle") sens)
+      && lib.hasInfix "and false)" (lib.findFirst (e: e.name == "lighting simulating") null sens).state
+    )
+    + expect "manual switching is on by default" ((lt sim).simulate.manualSwitching == true)
+    + expect "manual switching: a pulse helper and an automation on every light the module switches" (
+      let
+        a = simAuto "lighting_sim_manual_seen";
+        t = (lib.head a.triggers).entity_id;
+      in
+      simGen.input_boolean ? lighting_manual_seen
+      && a != null
+      && lib.elem "switch.kitchen_light" t
+      && lib.elem "light.living_lamp" t
+    )
+    +
+      expect "manual switching: only a real on/off change with neither an automation nor a user behind it"
+        (
+          let
+            c = json (simAuto "lighting_sim_manual_seen").conditions;
+          in
+          lib.hasInfix "context.parent_id is none" c
+          && lib.hasInfix "context.user_id is none" c
+          && lib.hasInfix "from_state.state in ['on', 'off']" c
+          && lib.hasInfix "input_boolean.lighting_sim_lit_living" c
+        )
+    + expect "manual switching: logs, pulses the helper on, waits and turns it off" (
+      let
+        act = (simAuto "lighting_sim_manual_seen").actions;
+      in
+      (lib.elemAt act 0).action == "logbook.log"
+      && (lib.elemAt act 1).action == "input_boolean.turn_on"
+      && (lib.elemAt act 1).target.entity_id == "input_boolean.lighting_manual_seen"
+      && (lib.elemAt act 2) ? delay
+      && (lib.elemAt act 3).action == "input_boolean.turn_off"
+    )
+    + expect "manual switching counts like a presence sensor going on, in dry run too" (
+      lib.hasInfix "input_boolean.lighting_manual_seen" (simByName "lighting idle").state
+      && lib.hasInfix "logbook.log" (json (simAuto "lighting_sim_manual_seen").actions)
+    )
+    + expect "manualSwitching = false: no helper, no automation, idle does not watch it" (
+      let
+        g = ltLib.mkLighting {
+          cfg = (lt sim) // {
+            simulate = (lt sim).simulate // {
+              manualSwitching = false;
+            };
+          };
+        };
+        sens = lib.concatMap (b: b.binary_sensor or [ ]) g.template;
+        i = lib.findFirst (e: e.name == "lighting idle") null sens;
+      in
+      !(g.input_boolean ? lighting_manual_seen)
+      && !(lib.any (a: (a.id or "") == "lighting_sim_manual_seen") g.automation)
+      && !(lib.hasInfix "lighting_manual_seen" i.state)
     )
     + expect "run and stop watch entities that exist, as Home Assistant names them" (
       let
