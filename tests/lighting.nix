@@ -557,12 +557,67 @@ pkgs.runCommand "lighting-check" { inherit configCheck; } ''
         g = ltLib.mkLighting {
           cfg = (lt sim) // {
             rooms = { };
+            simulate = (lt sim).simulate // {
+              manualSwitching = false;
+            };
           };
         };
         sens = lib.concatMap (b: b.binary_sensor or [ ]) g.template;
       in
       !(lib.any (e: e.name == "lighting idle") sens)
       && lib.hasInfix "and false)" (lib.findFirst (e: e.name == "lighting simulating") null sens).state
+    )
+    + expect "manual switching is on by default" ((lt sim).simulate.manualSwitching == true)
+    + expect "manual switching: a pulse helper and an automation on every light the module switches" (
+      let
+        a = simAuto "lighting_sim_manual_seen";
+        t = (lib.head a.triggers).entity_id;
+      in
+      simGen.input_boolean ? lighting_manual_seen
+      && a != null
+      && lib.elem "switch.kitchen_light" t
+      && lib.elem "light.living_lamp" t
+    )
+    +
+      expect "manual switching: only a real on/off change with neither an automation nor a user behind it"
+        (
+          let
+            c = json (simAuto "lighting_sim_manual_seen").conditions;
+          in
+          lib.hasInfix "context.parent_id is none" c
+          && lib.hasInfix "context.user_id is none" c
+          && lib.hasInfix "from_state.state in ['on', 'off']" c
+          && lib.hasInfix "input_boolean.lighting_sim_lit_living" c
+        )
+    + expect "manual switching: logs, pulses the helper on, waits and turns it off" (
+      let
+        act = (simAuto "lighting_sim_manual_seen").actions;
+      in
+      (lib.elemAt act 0).action == "logbook.log"
+      && (lib.elemAt act 1).action == "input_boolean.turn_on"
+      && (lib.elemAt act 1).target.entity_id == "input_boolean.lighting_manual_seen"
+      && (lib.elemAt act 2) ? delay
+      && (lib.elemAt act 3).action == "input_boolean.turn_off"
+    )
+    + expect "manual switching counts like a presence sensor going on, in dry run too" (
+      lib.hasInfix "input_boolean.lighting_manual_seen" (simByName "lighting idle").state
+      && lib.hasInfix "logbook.log" (json (simAuto "lighting_sim_manual_seen").actions)
+    )
+    + expect "manualSwitching = false: no helper, no automation, idle does not watch it" (
+      let
+        g = ltLib.mkLighting {
+          cfg = (lt sim) // {
+            simulate = (lt sim).simulate // {
+              manualSwitching = false;
+            };
+          };
+        };
+        sens = lib.concatMap (b: b.binary_sensor or [ ]) g.template;
+        i = lib.findFirst (e: e.name == "lighting idle") null sens;
+      in
+      !(g.input_boolean ? lighting_manual_seen)
+      && !(lib.any (a: (a.id or "") == "lighting_sim_manual_seen") g.automation)
+      && !(lib.hasInfix "lighting_manual_seen" i.state)
     )
     + expect "run and stop watch entities that exist, as Home Assistant names them" (
       let

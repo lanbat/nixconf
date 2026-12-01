@@ -213,6 +213,7 @@
         #     # "Simulate presence" in Home Assistant is auto, on or off.
         #     simulate = {
         #       # idleHours = 24;
+        #       # manualSwitching = true;  # a wall-switched light counts as someone home
         #       # sensors = [ "binary_sensor.living_room_presence_occupancy" ];
         #       # people = [ "sensor.lanbat_people_where_alex" ];  # also need them away
         #       # lightsOutBy = "00:30";

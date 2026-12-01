@@ -195,7 +195,8 @@ in
         Home Assistant it starts when none of the presence sensors (those of
         `rooms` and `approach`, and `sensors` here) has been on for `idleHours`,
         and it suspends by itself the moment any of them turns on; it then
-        needs another `idleHours` of quiet to start again. Setting the mode to
+        needs another `idleHours` of quiet to start again. A light switched by
+        hand (see `manualSwitching`) counts like a sensor turning on. Setting the mode to
         `on` runs it regardless. It switches off only the lights it switched
         on, and it follows `dryRun` and the pause switch like every other
         routine.
@@ -208,6 +209,17 @@ in
             description = ''
               How long no presence sensor may have been on before the automatic
               mode starts. The count starts again after a Home Assistant restart.
+            '';
+          };
+          manualSwitching = mkOption {
+            type = types.bool;
+            default = true;
+            description = ''
+              Count a light switched by hand as someone being home. It watches
+              the lights of `simulate.rooms`, `rooms` and `approach`, and counts
+              an on or off change that no automation, script, app or voice
+              command caused (a wall switch or button). Changes within a minute
+              of the simulation's own are ignored.
             '';
           };
           sensors = mkOption {

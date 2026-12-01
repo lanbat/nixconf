@@ -14,6 +14,7 @@
 #   binary_sensor.lighting_away                   everyone "where is" sensor reads away (optional)
 #   binary_sensor.lighting_simulating             the simulation should be running
 #   input_boolean.lighting_sim_lit_<room>         the simulation turned this room's lights on
+#   input_boolean.lighting_manual_seen            pulsed when a light is switched by hand
 { lib }:
 
 let
@@ -477,14 +478,33 @@ let
   simMode = "input_select.lighting_simulation";
   simMarker = key: "input_boolean.lighting_sim_lit_${slug key}";
 
+  # A light switched by hand (below) pulses this helper on for a few seconds, so
+  # it counts like a presence sensor going on.
+  manualSeen = "input_boolean.lighting_manual_seen";
+
+  # Every light the module switches: those of the simulation, the rooms and the
+  # approach routines. One of them changing without the module, another
+  # automation or a person's app doing it was switched by hand.
+  watchedLights =
+    cfg:
+    lib.unique (
+      lib.concatMap (rc: rc.lights) (lib.attrValues cfg.simulate.rooms)
+      ++ lib.concatMap (rc: rc.lights) (lib.attrValues cfg.rooms)
+      ++ lib.concatMap (rc: rc.right ++ rc.left) (lib.attrValues cfg.approach)
+    );
+
+  watchManual = cfg: cfg.simulate.manualSwitching && watchedLights cfg != [ ];
+
   # Every sensor that says someone is in a room or at the entrance: those of the
-  # rooms and approach routines, and the simulation's own `sensors`.
+  # rooms and approach routines, the simulation's own `sensors`, and a light
+  # switched by hand.
   presenceSensors =
     cfg:
     lib.unique (
       lib.concatMap (rc: rc.sensors) (lib.attrValues cfg.rooms)
       ++ lib.concatMap (rc: rc.approach ++ rc.presence) (lib.attrValues cfg.approach)
       ++ cfg.simulate.sensors
+      ++ lib.optional (watchManual cfg) manualSeen
     );
 
   # Nobody has been seen: no presence sensor is on, at least one reports, and it
@@ -541,6 +561,62 @@ let
       unique_id = "lighting_simulating";
       state = "{{ is_state('${simMode}', 'on') or (is_state('${simMode}', 'auto') and ${auto}) }}";
     };
+
+  # A watched light went on or off with no automation and no person's app behind
+  # it: a wall switch, a button, a hand on the bulb. Home Assistant gives such a
+  # change a context with neither a parent (an automation or script) nor a user
+  # (the app, the dashboard, a voice command), so remote control never counts.
+  # Changes right after the simulation's own (a device echoing the command with
+  # a fresh context) are ignored, and so is a light coming back from unavailable.
+  # The helper is pulsed, so the idle sensor starts its wait again afterwards.
+  simManual = cfg: {
+    id = "lighting_sim_manual_seen";
+    alias = "Lighting: a light switched by hand counts as someone home";
+    mode = "restart";
+    triggers = [
+      {
+        trigger = "state";
+        entity_id = watchedLights cfg;
+      }
+    ];
+    conditions = [
+      {
+        condition = "template";
+        value_template = ''
+          {% set ns = namespace(recent=false) %}
+          {% for m in ${toJSON (lib.mapAttrsToList (k: _: simMarker k) cfg.simulate.rooms)} %}
+            {% if (now() - states[m].last_changed).total_seconds() < 60 %}{% set ns.recent = true %}{% endif %}
+          {% endfor %}
+          {{ trigger.from_state is not none
+             and trigger.to_state is not none
+             and trigger.from_state.state in ['on', 'off']
+             and trigger.to_state.state in ['on', 'off']
+             and trigger.from_state.state != trigger.to_state.state
+             and trigger.to_state.context.parent_id is none
+             and trigger.to_state.context.user_id is none
+             and not ns.recent }}
+        '';
+      }
+    ];
+    actions = [
+      {
+        action = "logbook.log";
+        data = {
+          name = "Lighting";
+          message = "{{ trigger.to_state.name }} was switched by hand: someone is home";
+        };
+      }
+      {
+        action = "input_boolean.turn_on";
+        target.entity_id = manualSeen;
+      }
+      { delay.seconds = 10; }
+      {
+        action = "input_boolean.turn_off";
+        target.entity_id = manualSeen;
+      }
+    ];
+  };
 
   stillSimulating = {
     condition = "state";
@@ -726,6 +802,12 @@ let
           icon = "mdi:pause-circle-outline";
         };
       }
+      // lib.optionalAttrs (simulate && watchManual cfg) {
+        lighting_manual_seen = {
+          name = "Lighting: a light was switched by hand";
+          icon = "mdi:light-switch";
+        };
+      }
       // lib.mapAttrs' (k: _: {
         name = "lighting_sim_lit_${slug k}";
         value = {
@@ -800,7 +882,8 @@ let
             (simRun cfg k rc)
             (simStop cfg k rc)
           ]) simRooms
-        );
+        )
+        ++ lib.optional (simulate && watchManual cfg) (simManual cfg);
     };
 in
 {
