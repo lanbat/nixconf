@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       - name: Check formatting (fix locally with nix fmt)
         run: nix fmt -- --ci
 
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       # The checks and aarch64 jobs evaluate every check they build. This job
       # evaluates what neither builds: the full server VM test, which only runs
       # nightly, and the hosts' system closures. One nix process each: holding
@@ -85,7 +85,7 @@ jobs:
           fi
           sudo chmod 0666 /dev/kvm
           ls -l /dev/kvm
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
       - name: Run the group's wiring and VM tests
@@ -139,7 +139,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       - name: Build the Pi VM tests' systems
         shell: bash
         run: |
