@@ -148,6 +148,14 @@ let
     state = "off";
   };
 
+  # The lighting plugin's presence simulation (lib/lighting.nix) is switching
+  # lights in an empty house on purpose. A template, so it is harmless when that
+  # plugin is not set up.
+  notSimulating = {
+    condition = "template";
+    value_template = "{{ not is_state('binary_sensor.lighting_simulating', 'on') }}";
+  };
+
   # Lights on when someone arrives in a dark room in the evening or at night.
   # Triggered by the room becoming occupied (off to on), not by a person's sensor:
   # a phone that drops out and returns does not "arrive" again, and a restart
@@ -291,6 +299,7 @@ let
           entity_id = "input_boolean.followme_lit_${r}";
           state = "on";
         }
+        notSimulating
       ];
       actions = act {
         inherit cfg;
@@ -335,6 +344,7 @@ let
           condition = "template";
           value_template = anyOn rc.lights;
         }
+        notSimulating
       ];
       actions = act {
         inherit cfg;
@@ -531,6 +541,7 @@ let
       conditions = [
         notPaused
         notGuests
+        notSimulating
       ];
       actions = act {
         inherit cfg;

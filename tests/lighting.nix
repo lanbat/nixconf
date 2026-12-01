@@ -53,6 +53,71 @@ let
     };
   } true;
 
+  sim = eval {
+    enable = true;
+    rooms.kitchen = {
+      sensors = [ "binary_sensor.kitchen_presence_occupancy" ];
+      lights = [ "switch.kitchen_light" ];
+    };
+    simulate = {
+      people = [ "sensor.lanbat_people_where_alex" ];
+      rooms.living = {
+        lights = [ "light.living_lamp" ];
+        stints = 2;
+      };
+    };
+  } true;
+
+  badSim = eval {
+    enable = true;
+    simulate.rooms.living = {
+      lights = [ "light.living_lamp" ];
+      minMinutes = 90;
+      maxMinutes = 20;
+    };
+  } true;
+
+  notALightSim = builtins.tryEval (
+    builtins.deepSeq
+      (lt (
+        eval {
+          enable = true;
+          simulate.rooms.living.lights = [ "fan.plug" ];
+        } true
+      )).simulate
+      true
+  );
+
+  noonSim = builtins.tryEval (
+    builtins.deepSeq
+      (lt (
+        eval {
+          enable = true;
+          simulate.rooms.living = {
+            lights = [ "light.living_lamp" ];
+            from = "25:00";
+          };
+        } true
+      )).simulate
+      true
+  );
+
+  simGen = ltLib.mkLighting { cfg = lt sim; };
+  simGenLive = ltLib.mkLighting {
+    cfg = (lt sim) // {
+      dryRun = false;
+    };
+  };
+  simAuto = id: lib.findFirst (a: (a.id or "") == id) null simGen.automation;
+  simAutoLive = id: lib.findFirst (a: (a.id or "") == id) null simGenLive.automation;
+  simRun = simAuto "lighting_sim_living_run";
+  simRunLive = simAutoLive "lighting_sim_living_run";
+  simStop = simAuto "lighting_sim_living_off";
+  simStopLive = simAutoLive "lighting_sim_living_off";
+  simSensors = lib.concatMap (b: b.binary_sensor or [ ]) simGen.template;
+  simByName = n: lib.findFirst (e: e.name == n) null simSensors;
+  idOfSim = n: "binary_sensor." + lib.replaceStrings [ " " ] [ "_" ] n;
+
   noLogbook = eval {
     enable = true;
     duskRoutines.fairy = {
@@ -149,13 +214,14 @@ let
       sun = { };
       inherit (g)
         input_boolean
+        input_select
         template
         automation
         ;
     };
   configCheck = pkgs.runCommand "lighting-config-check" { } ''
     export HOME=$TMPDIR
-    for yaml in ${haConfig gen} ${haConfig genLive}; do
+    for yaml in ${haConfig gen} ${haConfig genLive} ${haConfig simGen} ${haConfig simGenLive}; do
       d=$TMPDIR/$(basename $yaml)
       mkdir -p $d
       cp --no-preserve=mode $yaml $d/configuration.yaml
@@ -389,6 +455,141 @@ pkgs.runCommand "lighting-check" { inherit configCheck; } ''
       && lib.hasInfix "binary_sensor.kitchen_presence_occupancy" (json roomOff.conditions)
       && lib.hasInfix "homeassistant.turn_off" (json roomOffLive.actions)
       && lib.hasInfix "switch.kitchen_light" (json roomOffLive.actions)
+    )
+    + expect "no simulation without rooms: no select, no markers, no simulation sensors" (
+      !(gen.input_select ? lighting_simulation)
+      && !(lib.any (e: lib.hasPrefix "lighting simulating" e.name) templateSensors)
+      && !(lib.any (a: lib.hasPrefix "lighting_sim_" (a.id or "")) gen.automation)
+    )
+    + expect "simulation defaults" (
+      let
+        s = (lt sim).simulate;
+      in
+      s.awayMinutes == 120
+      && s.lightsOutBy == "00:30"
+      && s.rooms.living.from == "18:30"
+      && s.rooms.living.until == "23:00"
+      && s.rooms.living.minMinutes == 20
+      && s.rooms.living.maxMinutes == 90
+    )
+    + expect "a valid simulation raises no assertion" (failures sim == [ ])
+    + expect "minMinutes above maxMinutes is rejected" (
+      lib.length (failures badSim) == 1 && lib.any (m: lib.hasInfix "minMinutes" m) (messages badSim)
+    )
+    + expect "a simulated light that is not a light entity is rejected" (!notALightSim.success)
+    + expect "a time that is not a time is rejected" (!noonSim.success)
+    +
+      expect
+        "the simulation makes the mode select, the away and the simulating sensors, and a marker per room"
+        (
+          simGen.input_select.lighting_simulation.options == [
+            "auto"
+            "on"
+            "off"
+          ]
+          && simByName "lighting away" != null
+          && simByName "lighting simulating" != null
+          && simGen.input_boolean ? lighting_sim_lit_living
+        )
+    + expect "away: only a sensor reading away counts, and only after awayMinutes" (
+      let
+        a = simByName "lighting away";
+      in
+      lib.hasInfix "sensor.lanbat_people_where_alex" a.state
+      && lib.hasInfix "!= 'away'" a.state
+      && a.delay_on.minutes == 120
+    )
+    + expect "simulating: forced on, or automatic and away and nobody in a monitored room" (
+      let
+        s = (simByName "lighting simulating").state;
+      in
+      lib.hasInfix "mode == 'on'" s
+      && lib.hasInfix "mode == 'auto'" s
+      && lib.hasInfix "binary_sensor.lighting_away" s
+      && lib.hasInfix "binary_sensor.kitchen_presence_occupancy" s
+    )
+    + expect "with nobody to watch, only the manual mode simulates" (
+      let
+        g = ltLib.mkLighting {
+          cfg = (lt sim) // {
+            simulate = (lt sim).simulate // {
+              people = [ ];
+            };
+          };
+        };
+        sens = lib.concatMap (b: b.binary_sensor or [ ]) g.template;
+      in
+      !(lib.any (e: e.name == "lighting away") sens)
+      && lib.hasInfix "and false and" (lib.findFirst (e: e.name == "lighting simulating") null sens).state
+    )
+    + expect "run and stop watch entities that exist, as Home Assistant names them" (
+      let
+        stateTriggers = a: lib.filter (t: t.trigger == "state") a.triggers;
+        watched = a: map (t: t.entity_id) (stateTriggers a);
+      in
+      lib.elem (idOfSim "lighting simulating") (watched simRun)
+      && lib.elem (idOfSim "lighting dark") (watched simRun)
+      && lib.elem (idOfSim "lighting simulating") (watched simStop)
+    )
+    +
+      expect "run: not while paused, only simulating, in the dark, in the window and with the marker off"
+        (
+          let
+            c = json simRun.conditions;
+          in
+          lib.hasInfix "lighting_paused" c
+          && lib.hasInfix "binary_sensor.lighting_simulating" c
+          && lib.hasInfix "binary_sensor.lighting_dark" c
+          && lib.hasInfix "\"after\":\"18:30:00\"" c
+          && lib.hasInfix "\"before\":\"23:00:00\"" c
+          && lib.hasInfix "input_boolean.lighting_sim_lit_living" c
+        )
+    + expect "run: a start jitter, then one stint per stints entry" (
+      let
+        rep = (lib.elemAt simRun.actions 1).repeat;
+      in
+      lib.hasInfix "random" (json (lib.head simRun.actions)) && rep.count == 2
+    )
+    + expect "run: live switches only the room's lights and sets the marker, dry run only logs" (
+      let
+        live = json simRunLive.actions;
+        dry = json simRun.actions;
+      in
+      lib.hasInfix "light.living_lamp" live
+      && lib.hasInfix "input_boolean.turn_on" live
+      && !(lib.hasInfix "homeassistant.turn_on" dry)
+      && !(lib.hasInfix "input_boolean" dry)
+      && lib.hasInfix "would simulate" dry
+    )
+    + expect "run: live turns off only if the marker is still on" (
+      let
+        seq = (lib.elemAt simRunLive.actions 1).repeat.sequence;
+        offIdxs = lib.filter (i: ((lib.elemAt seq i).action or "") == "homeassistant.turn_off") (
+          lib.range 0 (lib.length seq - 1)
+        );
+      in
+      offIdxs != [ ]
+      && (lib.elemAt seq ((lib.head offIdxs) - 2)).entity_id == "input_boolean.lighting_sim_lit_living"
+    )
+    +
+      expect
+        "stop: when the simulation ends, at the window's end, at lightsOutBy and on restart; only with the marker on"
+        (
+          let
+            t = simStop.triggers;
+          in
+          lib.any (x: x.trigger == "state" && x.from == "on" && x.to == "off") t
+          && lib.any (x: x.trigger == "time" && x.at == "23:00:00") t
+          && lib.any (x: x.trigger == "time" && x.at == "00:30:00") t
+          && lib.any (x: x.trigger == "homeassistant") t
+          && lib.hasInfix "input_boolean.lighting_sim_lit_living" (json simStop.conditions)
+        )
+    + expect "stop: live turns off the room's lights and clears the marker" (
+      lib.hasInfix "light.living_lamp" (json simStopLive.actions)
+      && lib.hasInfix "input_boolean.turn_off" (json simStopLive.actions)
+    )
+    + expect "the module hands the select to Home Assistant" (
+      sim.services.home-assistant.config ? input_select
     )
     + expect "the configuration check ran" (configCheck != null)
   }"
