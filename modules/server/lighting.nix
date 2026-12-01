@@ -185,6 +185,92 @@ in
         }
       );
     };
+
+    simulate = mkOption {
+      default = { };
+      description = ''
+        Presence simulation, a security measure: while everyone is away, the
+        listed rooms' lights come on and go off in a random evening pattern, so
+        the house looks lived in. It starts when everyone has been away for
+        `awayMinutes` (or when "Simulate presence" is set to `on` in Home
+        Assistant) and stops as soon as someone is home. `auto` mode is also
+        cancelled while any presence sensor of `rooms` or `approach` reports
+        someone. It switches off only the lights it switched on, and it follows
+        `dryRun` and the pause switch like every other routine.
+      '';
+      type = types.submodule {
+        options = {
+          people = mkOption {
+            type = types.listOf (types.strMatching "sensor\\.[a-z0-9_]+");
+            default = [ ];
+            example = [ "sensor.lanbat_people_where_alex" ];
+            description = ''
+              "Where is <person>" sensors (docs/people.md). Someone is away when
+              their sensor reads `away`; unknown or unavailable is not away.
+              With none listed, only the manual `on` mode starts the simulation.
+            '';
+          };
+          awayMinutes = mkOption {
+            type = types.ints.positive;
+            default = 120;
+            description = "How long everyone must have been away before the automatic mode starts.";
+          };
+          startJitterMinutes = mkOption {
+            type = types.ints.unsigned;
+            default = 15;
+            description = "Each room starts a random 0 to this many minutes after its window opens.";
+          };
+          lightsOutBy = mkOption {
+            type = time;
+            default = "00:30";
+            description = "Every simulated light is off by this time (HH:MM).";
+          };
+          rooms = mkOption {
+            default = { };
+            description = ''
+              The rooms to simulate, by key. The key becomes part of the entity
+              and automation ids. With none, the simulation is off.
+            '';
+            type = types.attrsOf (
+              types.submodule {
+                options = {
+                  lights = mkOption {
+                    type = lights;
+                    example = [ "light.living_room_lamp" ];
+                    description = "The lights to switch, as entity ids. Only these are ever switched.";
+                  };
+                  from = mkOption {
+                    type = time;
+                    default = "18:30";
+                    description = "Earliest time (HH:MM) the room's lights come on, once it is dark.";
+                  };
+                  until = mkOption {
+                    type = time;
+                    default = "23:00";
+                    description = "Latest time (HH:MM) the room's lights stay on.";
+                  };
+                  minMinutes = mkOption {
+                    type = types.ints.positive;
+                    default = 20;
+                    description = "The shortest stretch the lights stay on.";
+                  };
+                  maxMinutes = mkOption {
+                    type = types.ints.positive;
+                    default = 90;
+                    description = "The longest stretch the lights stay on.";
+                  };
+                  stints = mkOption {
+                    type = types.ints.positive;
+                    default = 1;
+                    description = "How many times the lights come on in an evening, with a random pause between.";
+                  };
+                };
+              }
+            );
+          };
+        };
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -192,6 +278,7 @@ in
       sun = { };
       inherit (generated)
         input_boolean
+        input_select
         template
         automation
         ;
@@ -204,6 +291,12 @@ in
         # action. services/home-assistant.nix sets it up.
         assertion = config.services.home-assistant.config ? logbook;
         message = "lighting: Home Assistant's logbook integration must be set up; every decision is written with logbook.log";
+      }
+      {
+        assertion = lib.all (rc: rc.minMinutes <= rc.maxMinutes && rc.from != rc.until) (
+          lib.attrValues cfg.simulate.rooms
+        );
+        message = "lighting.simulate: every room needs minMinutes <= maxMinutes and a `from` different from `until`";
       }
     ];
   };

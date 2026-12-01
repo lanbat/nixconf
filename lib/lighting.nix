@@ -9,6 +9,10 @@
 #   binary_sensor.lighting_dark                   dark outside (sun elevation)
 #   binary_sensor.lighting_<key>_active  someone at the entrance or in the hall
 #   input_boolean.lighting_paused                 pauses every rule (off: running)
+#   input_select.lighting_simulation              presence simulation: auto, on or off
+#   binary_sensor.lighting_away                   everyone away for awayMinutes
+#   binary_sensor.lighting_simulating             the simulation should be running
+#   input_boolean.lighting_sim_lit_<room>         the simulation turned this room's lights on
 { lib }:
 
 let
@@ -462,18 +466,260 @@ let
       };
     };
 
+  # ---- Presence simulation -------------------------------------------------
+  #
+  # While everyone is away, the listed rooms' lights come on and go off in a
+  # random evening pattern. The simulation only ever turns off lights it turned
+  # on itself (a marker per room), and only acts while
+  # binary_sensor.lighting_simulating is on.
+
+  simMode = "input_select.lighting_simulation";
+  simMarker = key: "input_boolean.lighting_sim_lit_${slug key}";
+
+  # Every sensor that says someone is in a room or at the entrance. Any of them
+  # on cancels the automatic mode (a guest, or a resident back home).
+  presenceSensors =
+    cfg:
+    lib.unique (
+      lib.concatMap (rc: rc.sensors) (lib.attrValues cfg.rooms)
+      ++ lib.concatMap (rc: rc.approach ++ rc.presence) (lib.attrValues cfg.approach)
+    );
+
+  # Everyone is away: every "where is" sensor reads "away". Unknown and
+  # unavailable are not "away", so a sensor that stops reporting never starts
+  # the simulation. The sensor turns on only after `awayMinutes` of it.
+  away = sim: {
+    name = "lighting away";
+    unique_id = "lighting_away";
+    state = ''
+      {% set ns = namespace(away=true) %}
+      {% for s in ${toJSON sim.people} %}
+        {% if states(s) != 'away' %}{% set ns.away = false %}{% endif %}
+      {% endfor %}
+      {{ ns.away }}
+    '';
+    delay_on.minutes = sim.awayMinutes;
+  };
+
+  # Whether the lights should be simulating now: forced on, or automatic with
+  # everyone away for long enough and nobody reported in a monitored room.
+  simulating = cfg: {
+    name = "lighting simulating";
+    unique_id = "lighting_simulating";
+    state = ''
+      {% set ns = namespace(someone=false) %}
+      {% for s in ${toJSON (presenceSensors cfg)} %}
+        {% if states(s) == 'on' %}{% set ns.someone = true %}{% endif %}
+      {% endfor %}
+      {% set mode = states('${simMode}') %}
+      {{ mode == 'on' or (mode == 'auto' and ${
+        if cfg.simulate.people == [ ] then "false" else "is_state('binary_sensor.lighting_away', 'on')"
+      } and not ns.someone) }}
+    '';
+  };
+
+  stillSimulating = {
+    condition = "state";
+    entity_id = "binary_sensor.lighting_simulating";
+    state = "on";
+  };
+
+  # A random whole number of minutes from a to b, as a delay.
+  randomDelay = a: b: {
+    delay.minutes = "{{ range(${toString a}, ${toString (b + 1)}) | random }}";
+  };
+
+  # One room's evening: after a random start, each stint turns the lights on for
+  # a random time, with a random pause between stints. A stint starts only
+  # inside the room's window, and only while still simulating.
+  simRun =
+    cfg: key: rc:
+    let
+      r = slug key;
+      sim = cfg.simulate;
+      marker = simMarker key;
+      inWindow = {
+        condition = "time";
+        after = "${rc.from}:00";
+        before = "${rc.until}:00";
+      };
+      markerIs = state: {
+        condition = "state";
+        entity_id = marker;
+        inherit state;
+      };
+      stint = [
+        stillSimulating
+        inWindow
+      ]
+      ++ act {
+        inherit cfg;
+        message = "simulate someone in ${key} (lights on)";
+        steps = [
+          {
+            action = "homeassistant.turn_on";
+            target.entity_id = rc.lights;
+          }
+          {
+            action = "input_boolean.turn_on";
+            target.entity_id = marker;
+          }
+        ];
+      }
+      ++ [ (randomDelay rc.minMinutes rc.maxMinutes) ]
+      # Live, only switch off what the simulation switched on and nothing has
+      # switched off since (the stop rules clear the marker).
+      ++ lib.optional (!cfg.dryRun) (markerIs "on")
+      ++ act {
+        inherit cfg;
+        message = "simulate someone in ${key} (lights off)";
+        steps = [
+          {
+            action = "homeassistant.turn_off";
+            target.entity_id = rc.lights;
+          }
+          {
+            action = "input_boolean.turn_off";
+            target.entity_id = marker;
+          }
+        ];
+      }
+      ++ [ (randomDelay 10 40) ];
+    in
+    {
+      id = "lighting_sim_${r}_run";
+      alias = "Lighting: simulate someone in ${key}";
+      mode = "single";
+      triggers = [
+        {
+          trigger = "time";
+          at = "${rc.from}:00";
+        }
+        {
+          trigger = "state";
+          entity_id = "binary_sensor.lighting_simulating";
+          from = "off";
+          to = "on";
+        }
+        {
+          trigger = "state";
+          entity_id = "binary_sensor.lighting_dark";
+          from = "off";
+          to = "on";
+        }
+        {
+          trigger = "homeassistant";
+          event = "start";
+        }
+      ];
+      conditions = [
+        notPaused
+        stillSimulating
+        darkOn
+        inWindow
+        (markerIs "off")
+      ];
+      actions = [
+        (randomDelay 0 sim.startJitterMinutes)
+        {
+          repeat = {
+            count = rc.stints;
+            sequence = stint;
+          };
+        }
+      ];
+    };
+
+  # The room's simulated lights off: when the simulation stops, at the end of
+  # the room's window and at lightsOutBy, and on a restart (which also loses any
+  # stint's timer). Only if the simulation switched them on.
+  simStop =
+    cfg: key: rc:
+    let
+      r = slug key;
+      marker = simMarker key;
+    in
+    {
+      id = "lighting_sim_${r}_off";
+      alias = "Lighting: end the simulation in ${key}";
+      mode = "single";
+      triggers = [
+        {
+          trigger = "state";
+          entity_id = "binary_sensor.lighting_simulating";
+          from = "on";
+          to = "off";
+        }
+        {
+          trigger = "time";
+          at = "${rc.until}:00";
+        }
+        {
+          trigger = "time";
+          at = "${cfg.simulate.lightsOutBy}:00";
+        }
+        {
+          trigger = "homeassistant";
+          event = "start";
+        }
+      ];
+      conditions = [
+        {
+          condition = "state";
+          entity_id = marker;
+          state = "on";
+        }
+      ];
+      actions = act {
+        inherit cfg;
+        message = "turn off the simulated ${key} lights";
+        steps = [
+          {
+            action = "homeassistant.turn_off";
+            target.entity_id = rc.lights;
+          }
+          {
+            action = "input_boolean.turn_off";
+            target.entity_id = marker;
+          }
+        ];
+      };
+    };
+
   mkLighting =
     { cfg }:
     let
       approachKeys = lib.filterAttrs (
         _: rc: rc.approach != [ ] || rc.presence != [ ] || hasNear rc
       ) cfg.approach;
+      simRooms = cfg.simulate.rooms;
+      simulate = simRooms != { };
     in
     {
       input_boolean = {
         lighting_paused = {
           name = "Pause lighting";
           icon = "mdi:pause-circle-outline";
+        };
+      }
+      // lib.mapAttrs' (k: _: {
+        name = "lighting_sim_lit_${slug k}";
+        value = {
+          name = "Lighting simulation lit ${k}";
+          icon = "mdi:lightbulb-on-outline";
+        };
+      }) simRooms;
+
+      input_select = lib.optionalAttrs simulate {
+        lighting_simulation = {
+          name = "Simulate presence";
+          icon = "mdi:home-account";
+          options = [
+            "auto"
+            "on"
+            "off"
+          ];
+          initial = "auto";
         };
       };
 
@@ -483,7 +729,10 @@ let
             (dark cfg)
           ]
           ++ lib.mapAttrsToList (k: rc: active k rc) approachKeys
-          ++ lib.mapAttrsToList (k: rc: near k rc) (lib.filterAttrs (_: rc: hasNear rc) approachKeys);
+          ++ lib.mapAttrsToList (k: rc: near k rc) (lib.filterAttrs (_: rc: hasNear rc) approachKeys)
+          ++ lib.optionals simulate (
+            lib.optional (cfg.simulate.people != [ ]) (away cfg.simulate) ++ [ (simulating cfg) ]
+          );
         }
       ];
 
@@ -519,6 +768,12 @@ let
                   (approachOff cfg k rc)
                 ]
           ) cfg.approach
+        )
+        ++ lib.concatLists (
+          lib.mapAttrsToList (k: rc: [
+            (simRun cfg k rc)
+            (simStop cfg k rc)
+          ]) simRooms
         );
     };
 in

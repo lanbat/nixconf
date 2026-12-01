@@ -206,6 +206,20 @@
         #       left = [ "light.hall_left" ];
         #       offAfterSeconds = 180;
         #     };
+        #     # Presence simulation: while everyone is away, these rooms' lights
+        #     # come on and go off in a random evening pattern. "Simulate
+        #     # presence" in Home Assistant is auto (starts after awayMinutes of
+        #     # everyone away), on or off; it stops when someone is home.
+        #     simulate = {
+        #       people = [ "sensor.lanbat_people_where_alex" ];
+        #       # awayMinutes = 120;
+        #       # lightsOutBy = "00:30";
+        #       rooms.living = {
+        #         lights = [ "light.living_room_lamp" ];
+        #         # from = "18:30"; until = "23:00"; minMinutes = 20; maxMinutes = 90; stints = 2;
+        #       };
+        #       rooms.kitchen.lights = [ "switch.kitchen_light" ];
+        #     };
         #   };
         # }
         # qBittorrent's categories and qBittorrent.conf (services/qbittorrent.nix).
