@@ -189,31 +189,47 @@ in
     simulate = mkOption {
       default = { };
       description = ''
-        Presence simulation, a security measure: while everyone is away, the
+        Presence simulation, a security measure: while nobody has been seen, the
         listed rooms' lights come on and go off in a random evening pattern, so
-        the house looks lived in. It starts when everyone has been away for
-        `awayMinutes` (or when "Simulate presence" is set to `on` in Home
-        Assistant) and stops as soon as someone is home. `auto` mode is also
-        cancelled while any presence sensor of `rooms` or `approach` reports
-        someone. It switches off only the lights it switched on, and it follows
-        `dryRun` and the pause switch like every other routine.
+        the house looks lived in. In the `auto` mode of "Simulate presence" in
+        Home Assistant it starts when none of the presence sensors (those of
+        `rooms` and `approach`, and `sensors` here) has been on for `idleHours`,
+        and it suspends by itself the moment any of them turns on; it then
+        needs another `idleHours` of quiet to start again. Setting the mode to
+        `on` runs it regardless. It switches off only the lights it switched
+        on, and it follows `dryRun` and the pause switch like every other
+        routine.
       '';
       type = types.submodule {
         options = {
+          idleHours = mkOption {
+            type = types.ints.positive;
+            default = 24;
+            description = ''
+              How long no presence sensor may have been on before the automatic
+              mode starts. The count starts again after a Home Assistant restart.
+            '';
+          };
+          sensors = mkOption {
+            type = sensors;
+            default = [ ];
+            example = [ "binary_sensor.living_room_presence_occupancy" ];
+            description = ''
+              Presence or motion sensors to watch besides those of `rooms` and
+              `approach`. Any of them on means someone is home. With no sensor
+              at all, only the manual `on` mode starts the simulation.
+            '';
+          };
           people = mkOption {
             type = types.listOf (types.strMatching "sensor\\.[a-z0-9_]+");
             default = [ ];
             example = [ "sensor.lanbat_people_where_alex" ];
             description = ''
-              "Where is <person>" sensors (docs/people.md). Someone is away when
-              their sensor reads `away`; unknown or unavailable is not away.
-              With none listed, only the manual `on` mode starts the simulation.
+              Optional: "Where is <person>" sensors (docs/people.md). When
+              listed, the automatic mode also needs every one of them to read
+              `away`; unknown or unavailable is not away. Leave empty to go by
+              the presence sensors alone.
             '';
-          };
-          awayMinutes = mkOption {
-            type = types.ints.positive;
-            default = 120;
-            description = "How long everyone must have been away before the automatic mode starts.";
           };
           startJitterMinutes = mkOption {
             type = types.ints.unsigned;

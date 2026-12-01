@@ -465,7 +465,7 @@ pkgs.runCommand "lighting-check" { inherit configCheck; } ''
       let
         s = (lt sim).simulate;
       in
-      s.awayMinutes == 120
+      s.idleHours == 24
       && s.lightsOutBy == "00:30"
       && s.rooms.living.from == "18:30"
       && s.rooms.living.until == "23:00"
@@ -491,24 +491,51 @@ pkgs.runCommand "lighting-check" { inherit configCheck; } ''
           && simByName "lighting simulating" != null
           && simGen.input_boolean ? lighting_sim_lit_living
         )
-    + expect "away: only a sensor reading away counts, and only after awayMinutes" (
+    + expect "idle: no sensor on, one reporting, for idleHours; unknown and unavailable are ignored" (
+      let
+        i = simByName "lighting idle";
+      in
+      i != null
+      && i.delay_on.hours == 24
+      && lib.hasInfix "binary_sensor.kitchen_presence_occupancy" i.state
+      && lib.hasInfix "states(s) == 'on'" i.state
+      && lib.hasInfix "not in ['unknown', 'unavailable']" i.state
+      && lib.hasInfix "ns.known and not ns.on" i.state
+    )
+    + expect "idle also watches the simulation's own sensors" (
+      let
+        g = ltLib.mkLighting {
+          cfg = (lt sim) // {
+            simulate = (lt sim).simulate // {
+              sensors = [ "binary_sensor.living_room_presence_occupancy" ];
+            };
+          };
+        };
+        i = lib.findFirst (e: e.name == "lighting idle") null (
+          lib.concatMap (b: b.binary_sensor or [ ]) g.template
+        );
+      in
+      lib.hasInfix "binary_sensor.living_room_presence_occupancy" i.state
+      && lib.hasInfix "binary_sensor.kitchen_presence_occupancy" i.state
+    )
+    + expect "away: only a sensor reading away counts, with no delay of its own" (
       let
         a = simByName "lighting away";
       in
       lib.hasInfix "sensor.lanbat_people_where_alex" a.state
       && lib.hasInfix "!= 'away'" a.state
-      && a.delay_on.minutes == 120
+      && !(a ? delay_on)
     )
-    + expect "simulating: forced on, or automatic and away and nobody in a monitored room" (
+    + expect "simulating: forced on, or automatic, idle and (with people) away" (
       let
         s = (simByName "lighting simulating").state;
       in
-      lib.hasInfix "mode == 'on'" s
-      && lib.hasInfix "mode == 'auto'" s
+      lib.hasInfix "is_state('input_select.lighting_simulation', 'on')" s
+      && lib.hasInfix "is_state('input_select.lighting_simulation', 'auto')" s
+      && lib.hasInfix "binary_sensor.lighting_idle" s
       && lib.hasInfix "binary_sensor.lighting_away" s
-      && lib.hasInfix "binary_sensor.kitchen_presence_occupancy" s
     )
-    + expect "with nobody to watch, only the manual mode simulates" (
+    + expect "without people the away sensor is not made and idle alone decides" (
       let
         g = ltLib.mkLighting {
           cfg = (lt sim) // {
@@ -518,9 +545,24 @@ pkgs.runCommand "lighting-check" { inherit configCheck; } ''
           };
         };
         sens = lib.concatMap (b: b.binary_sensor or [ ]) g.template;
+        s = (lib.findFirst (e: e.name == "lighting simulating") null sens).state;
       in
       !(lib.any (e: e.name == "lighting away") sens)
-      && lib.hasInfix "and false and" (lib.findFirst (e: e.name == "lighting simulating") null sens).state
+      && lib.any (e: e.name == "lighting idle") sens
+      && lib.hasInfix "binary_sensor.lighting_idle" s
+      && !(lib.hasInfix "lighting_away" s)
+    )
+    + expect "with no presence sensor at all, only the manual mode simulates" (
+      let
+        g = ltLib.mkLighting {
+          cfg = (lt sim) // {
+            rooms = { };
+          };
+        };
+        sens = lib.concatMap (b: b.binary_sensor or [ ]) g.template;
+      in
+      !(lib.any (e: e.name == "lighting idle") sens)
+      && lib.hasInfix "and false)" (lib.findFirst (e: e.name == "lighting simulating") null sens).state
     )
     + expect "run and stop watch entities that exist, as Home Assistant names them" (
       let

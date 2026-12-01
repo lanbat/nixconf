@@ -10,7 +10,8 @@
 #   binary_sensor.lighting_<key>_active  someone at the entrance or in the hall
 #   input_boolean.lighting_paused                 pauses every rule (off: running)
 #   input_select.lighting_simulation              presence simulation: auto, on or off
-#   binary_sensor.lighting_away                   everyone away for awayMinutes
+#   binary_sensor.lighting_idle                   no presence sensor on for idleHours
+#   binary_sensor.lighting_away                   everyone "where is" sensor reads away (optional)
 #   binary_sensor.lighting_simulating             the simulation should be running
 #   input_boolean.lighting_sim_lit_<room>         the simulation turned this room's lights on
 { lib }:
@@ -476,18 +477,37 @@ let
   simMode = "input_select.lighting_simulation";
   simMarker = key: "input_boolean.lighting_sim_lit_${slug key}";
 
-  # Every sensor that says someone is in a room or at the entrance. Any of them
-  # on cancels the automatic mode (a guest, or a resident back home).
+  # Every sensor that says someone is in a room or at the entrance: those of the
+  # rooms and approach routines, and the simulation's own `sensors`.
   presenceSensors =
     cfg:
     lib.unique (
       lib.concatMap (rc: rc.sensors) (lib.attrValues cfg.rooms)
       ++ lib.concatMap (rc: rc.approach ++ rc.presence) (lib.attrValues cfg.approach)
+      ++ cfg.simulate.sensors
     );
 
-  # Everyone is away: every "where is" sensor reads "away". Unknown and
-  # unavailable are not "away", so a sensor that stops reporting never starts
-  # the simulation. The sensor turns on only after `awayMinutes` of it.
+  # Nobody has been seen: no presence sensor is on, at least one reports, and it
+  # has stayed that way for `idleHours`. Any sensor turning on switches this off
+  # at once, which suspends the simulation. A sensor that is unknown or
+  # unavailable is ignored, so one dead sensor neither blocks nor starts it, and
+  # with none reporting it is not idle.
+  idle = cfg: {
+    name = "lighting idle";
+    unique_id = "lighting_idle";
+    state = ''
+      {% set ns = namespace(on=false, known=false) %}
+      {% for s in ${toJSON (presenceSensors cfg)} %}
+        {% if states(s) == 'on' %}{% set ns.on = true %}{% endif %}
+        {% if states(s) not in ['unknown', 'unavailable'] %}{% set ns.known = true %}{% endif %}
+      {% endfor %}
+      {{ ns.known and not ns.on }}
+    '';
+    delay_on.hours = cfg.simulate.idleHours;
+  };
+
+  # Optional extra requirement: every "where is" sensor reads "away". Unknown and
+  # unavailable are not "away".
   away = sim: {
     name = "lighting away";
     unique_id = "lighting_away";
@@ -498,25 +518,29 @@ let
       {% endfor %}
       {{ ns.away }}
     '';
-    delay_on.minutes = sim.awayMinutes;
   };
 
-  # Whether the lights should be simulating now: forced on, or automatic with
-  # everyone away for long enough and nobody reported in a monitored room.
-  simulating = cfg: {
-    name = "lighting simulating";
-    unique_id = "lighting_simulating";
-    state = ''
-      {% set ns = namespace(someone=false) %}
-      {% for s in ${toJSON (presenceSensors cfg)} %}
-        {% if states(s) == 'on' %}{% set ns.someone = true %}{% endif %}
-      {% endfor %}
-      {% set mode = states('${simMode}') %}
-      {{ mode == 'on' or (mode == 'auto' and ${
-        if cfg.simulate.people == [ ] then "false" else "is_state('binary_sensor.lighting_away', 'on')"
-      } and not ns.someone) }}
-    '';
-  };
+  # Whether the lights should be simulating now: forced on, or automatic with no
+  # presence sensor on for idleHours (and, when `people` are listed, all of them
+  # away). With no presence sensor to watch, only the manual `on` mode runs it.
+  simulating =
+    cfg:
+    let
+      sim = cfg.simulate;
+      auto =
+        if presenceSensors cfg == [ ] then
+          "false"
+        else
+          lib.concatStringsSep " and " (
+            [ "is_state('binary_sensor.lighting_idle', 'on')" ]
+            ++ lib.optional (sim.people != [ ]) "is_state('binary_sensor.lighting_away', 'on')"
+          );
+    in
+    {
+      name = "lighting simulating";
+      unique_id = "lighting_simulating";
+      state = "{{ is_state('${simMode}', 'on') or (is_state('${simMode}', 'auto') and ${auto}) }}";
+    };
 
   stillSimulating = {
     condition = "state";
@@ -731,7 +755,9 @@ let
           ++ lib.mapAttrsToList (k: rc: active k rc) approachKeys
           ++ lib.mapAttrsToList (k: rc: near k rc) (lib.filterAttrs (_: rc: hasNear rc) approachKeys)
           ++ lib.optionals simulate (
-            lib.optional (cfg.simulate.people != [ ]) (away cfg.simulate) ++ [ (simulating cfg) ]
+            lib.optional (presenceSensors cfg != [ ]) (idle cfg)
+            ++ lib.optional (cfg.simulate.people != [ ]) (away cfg.simulate)
+            ++ [ (simulating cfg) ]
           );
         }
       ];
