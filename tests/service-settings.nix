@@ -1596,6 +1596,16 @@ let
       && failedAssertions lvaTvBox == [ ]
     ))
 
+    # Kodi restarts when the screen comes up with more modes than it had at
+    # Kodi's start (a projector off at boot gave no EDID): the udev rule
+    # starts the hotplug unit, and Kodi's start records the baseline.
+    (expect "tv box: Kodi restarts when a screen powered after boot offers more modes" (
+      lib.hasInfix "tv-display-hotplug.service" lvaTvBox.services.udev.extraRules
+      && lvaTvBox.systemd.services.tv-display-hotplug.serviceConfig.Type == "oneshot"
+      && lib.any (lib.hasInfix "tv-display-mode") lvaTvBox.systemd.services.tv-kodi.serviceConfig.ExecStartPre
+      && lib.any (lib.hasInfix "kodi-remote-control") lvaTvBox.systemd.services.tv-kodi.serviceConfig.ExecStartPre
+    ))
+
     # The physical keyboard follows the on-screen layout: Kodi's libinput
     # applies input.libinputkeyboardlayout, which kodi-keyboard-layout sets,
     # and tv-kodi's xkb root makes "bg" the phonetic layout Kodi cannot name

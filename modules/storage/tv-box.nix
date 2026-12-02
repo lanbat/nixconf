@@ -549,6 +549,44 @@ let
     '';
   };
 
+  # Kodi reads the display's modes once, at start. A projector that is off (or
+  # still waking) when the Pi boots gives no EDID, the kernel offers only
+  # 640x480-1024x768, Kodi picks one of those, and the picture stays blank
+  # (binturong, 2026-12-01) until Kodi restarts. tv-display-mode records the
+  # widest mode the screen offers as Kodi starts; the udev rule below runs
+  # tv-display-hotplug when the screen is plugged or powered, which restarts
+  # Kodi only if the screen now offers a wider mode than that. A projector
+  # that flaps therefore cannot restart Kodi in a loop.
+  displayWidth = pkgs.writeShellScript "tv-display-width" ''
+    best=0
+    for c in /sys/class/drm/card*-HDMI-A-*; do
+      [ "$(cat "$c/status" 2>/dev/null)" = connected ] || continue
+      while IFS=x read -r w _; do
+        case "$w" in "" | *[!0-9]*) continue ;; esac
+        [ "$w" -gt "$best" ] && best=$w
+      done < "$c/modes"
+    done
+    echo "$best"
+  '';
+  displayMode = pkgs.writeShellScript "tv-display-mode" ''
+    ${displayWidth} > /run/tv-kodi-display-width
+  '';
+  displayHotplug = pkgs.writeShellApplication {
+    name = "tv-display-hotplug";
+    runtimeInputs = [ pkgs.systemd ];
+    text = ''
+      # The EDID is read a moment after the plug event.
+      sleep 3
+      systemctl is-active --quiet tv-kodi.service || exit 0
+      now=$(${displayWidth})
+      seen=$(cat /run/tv-kodi-display-width 2>/dev/null || echo 0)
+      if [ "$now" -gt "$seen" ]; then
+        echo "screen now offers ''${now}px wide, Kodi started with ''${seen}px: restarting Kodi"
+        systemctl restart tv-kodi.service
+      fi
+    '';
+  };
+
   # cage modesets the output to its EDID-preferred mode: 3840x2160@60 on the
   # Epson projector, which shows nothing on that signal, while Kodi has always
   # run at 1920x1080. wlr-randr talks to the compositor cage starts (the child
@@ -882,6 +920,8 @@ in
     # it; kodi-volume-keys (root) reads it and drives Kodi over JSON-RPC.
     services.udev.extraRules = ''
       SUBSYSTEM=="input", ATTRS{name}=="${kodiCfg.volumeKeysDevice}", OWNER="root", GROUP="root", MODE="0600", TAG-="uaccess", ENV{LIBINPUT_IGNORE_DEVICE}="1"
+      # The screen was plugged or powered: see displayHotplug.
+      ACTION=="change", SUBSYSTEM=="drm", ENV{HOTPLUG}=="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="tv-display-hotplug.service"
     '';
 
     environment.systemPackages = [
@@ -927,7 +967,10 @@ in
               "pipewire.service"
               "kodi-bootstrap.service"
             ];
-            serviceConfig.ExecStartPre = [ "+${kodiRemote}" ];
+            serviceConfig.ExecStartPre = [
+              "+${kodiRemote}"
+              "+${displayMode}"
+            ];
             # Kodi's physical keyboard is an xkb keymap. The root below makes
             # "bg" its phonetic (ЯВЕРТЪ) layout, because Kodi can name a
             # layout but not a variant (pkgs/xkb-phonetic-root).
@@ -944,6 +987,14 @@ in
               INVIDIOUS_URL = invidiousUrl;
             };
           };
+      # Started by the udev rule; a no-op unless Kodi began with fewer modes.
+      tv-display-hotplug = {
+        description = "Restart Kodi when the screen offers more modes than at its start";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = lib.getExe displayHotplug;
+        };
+      };
       tv-games =
         session {
           description = "EmulationStation on the TV";
