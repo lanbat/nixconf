@@ -6,6 +6,7 @@
 # Why the NixOS module?
 #   `services.paperless` runs the upstream web server, task queue, scheduler and
 #   consumer as units under one user; there is no reason to containerize.
+#   configureTika adds Tika and Gotenberg, which read Office files and emails.
 #
 # Storage (workload layer, /var/lib/paperless):
 #   data/index    — search index (regenerable)
@@ -53,6 +54,8 @@
 let
   domain = config.lanbat.deployment.domain;
   port = 28981;
+  # Gotenberg's default, 3000, is Homepage's.
+  gotenbergPort = 3100;
   cfg = config.lanbat.services.paperless.settings;
   workloadDb = config.lanbat.postgresql.instance "workload";
   dataDir = "/var/lib/paperless";
@@ -153,6 +156,10 @@ in
   lanbat.services.paperless = {
     subdomain = "docs";
     inherit port;
+    extraPorts = [
+      gotenbergPort
+      config.services.tika.port
+    ];
     auth = "app";
     # Paperless's allauth callback for the provider id "authentik".
     oidc.redirectPaths = [ "/accounts/oidc/authentik/login/callback/" ];
@@ -166,6 +173,8 @@ in
       "paperless-scheduler"
       "paperless-consumer"
       "paperless-import-users"
+      "tika"
+      "gotenberg"
     ];
     # The nixpkgs module's tmpfiles rules only reach the locked stub; the
     # workload layer creates the mounted directories with their owner.
@@ -198,8 +207,11 @@ in
   # system bundle; add the internal CA Caddy issues auth.<domain> from.
   security.pki.certificateFiles = [ config.lanbat.deployment.secrets.caCertificate ];
 
+  services.gotenberg.port = gotenbergPort;
+
   services.paperless = {
     enable = true;
+    configureTika = true;
     address = "127.0.0.1";
     inherit port dataDir;
     environmentFile = config.lanbat.secrets.paperless-env.path;
@@ -219,7 +231,7 @@ in
       PAPERLESS_CONSUMER_RECURSIVE = true;
       PAPERLESS_CONSUMER_SUBDIRS_AS_TAGS = true;
       PAPERLESS_CONSUMER_DELETE_DUPLICATES = true;
-      PAPERLESS_OCR_LANGUAGE = "eng";
+      PAPERLESS_OCR_LANGUAGE = "eng+bul";
     };
   };
 
