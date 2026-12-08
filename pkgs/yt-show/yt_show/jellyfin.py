@@ -132,11 +132,12 @@ class Jellyfin:
         return key
 
     async def _get(self, path: str, params: dict | None = None) -> dict:
-        query = dict(params or {})
-        query["api_key"] = self._key()
+        # Jellyfin 12 no longer takes api_key on API calls (HTTP 401), only in
+        # the stream and image URLs below; the API wants the Authorization header.
+        headers = {"Authorization": f'MediaBrowser Token="{self._key()}"'}
         session = await self._ensure()
         try:
-            async with session.get(self.url + path, params=query) as resp:
+            async with session.get(self.url + path, params=params, headers=headers) as resp:
                 if resp.status != 200:
                     raise JellyfinError(f"{path}: HTTP {resp.status}")
                 data = await resp.json(content_type=None)
