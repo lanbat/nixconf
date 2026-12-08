@@ -30,7 +30,6 @@ import sys
 import time
 
 from bleak import BleakClient
-from bleak.exc import BleakError
 
 # ebe0ccb7 in service ebe0ccb0-7a0a-4b0c-8a1a-6ff2997da3a6.
 TIME_CHARACTERISTIC = "ebe0ccb7-7a0a-4b0c-8a1a-6ff2997da3a6"
@@ -67,22 +66,14 @@ def configured_devices():
 
 
 async def set_clock(address):
-    """Return True when the device's clock was set or it has no clock."""
     async with BleakClient(address, timeout=CONNECT_TIMEOUT) as client:
         offset = utc_offset_hours()
         payload = struct.pack("<Ib", int(time.time()), offset)
-        try:
-            await client.write_gatt_char(TIME_CHARACTERISTIC, payload, response=True)
-        except BleakError as exc:
-            # Xiaomi BLE devices without a display -- an LYWSD03MMC, a sensor --
-            # simply do not carry this characteristic.  Nothing to do for them.
-            if "not found" in str(exc).lower():
-                log(f"{address}: no clock characteristic, skipping")
-                return True
-            raise
+        # "Characteristic not found" is retried like any other failure: a
+        # connection can come up with its services only partly resolved.
+        await client.write_gatt_char(TIME_CHARACTERISTIC, payload, response=True)
         local = time.strftime("%Y-%m-%d %H:%M:%S %Z")
         log(f"{address}: set to {local} (UTC{offset:+d})")
-        return True
 
 
 async def main():
