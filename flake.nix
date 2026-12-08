@@ -228,6 +228,7 @@
         servarr-bootstrap = import ./tests/servarr-bootstrap.nix { inherit pkgs; };
         lva-connection-watchdog = import ./tests/lva-connection-watchdog.nix { inherit pkgs; };
         snapclient-watchdog = import ./tests/snapclient-watchdog.nix { inherit pkgs; };
+        ha-bluetooth-watchdog = import ./tests/ha-bluetooth-watchdog.nix { inherit pkgs; };
         doa-order = import ./tests/doa-order.nix { inherit pkgs; };
         plugins = import ./tests/plugins.nix { inherit lib pkgs; };
         endpoints-table = import ./tests/endpoints-table.nix { inherit lib pkgs; };

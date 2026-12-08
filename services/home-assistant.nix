@@ -1671,6 +1671,24 @@ in
       ];
     };
 
+    # A USB adapter that resets can come back as another hci number, and Home
+    # Assistant then scans under the old one until it is restarted.
+    systemd.services.ha-bluetooth-watchdog = {
+      description = "Restart Home Assistant when its Bluetooth adapter changes name";
+      path = [ config.systemd.package ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe (pkgs.callPackage ../pkgs/ha-bluetooth-watchdog { });
+      };
+    };
+    systemd.timers.ha-bluetooth-watchdog = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "5min";
+        OnUnitActiveSec = "5min";
+      };
+    };
+
     systemd.services.home-assistant-bootstrap = {
       description = "Complete Home Assistant onboarding and provision SSO users";
       wantedBy = [ "multi-user.target" ];
