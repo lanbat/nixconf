@@ -2204,6 +2204,22 @@ let
       && !((envOf base "authentik-server") ? AUTHENTIK_LISTEN__HTTP)
     ))
 
+    (expect "paperless: Tika and Gotenberg read Office files and mail, clear of Homepage's port" (
+      base.services.tika.enable
+      && base.services.gotenberg.enable
+      && base.services.gotenberg.port == 3100
+      && base.services.paperless.settings.PAPERLESS_TIKA_ENABLED
+      && lib.all (p: lib.elem p base.lanbat.services.paperless.extraPorts) [
+        3100
+        9998
+      ]
+      && lib.all (u: lib.elem u base.lanbat.services.paperless.units) [
+        "tika"
+        "gotenberg"
+      ]
+      && base.services.paperless.settings.PAPERLESS_OCR_LANGUAGE == "eng+bul"
+    ))
+
     (expect "redis: two consumers claiming one index are rejected" (
       lib.any (lib.hasInfix "index 1 is claimed by immich and other") (failedAssertions redisClash)
     ))
