@@ -232,6 +232,8 @@ in
       description = "Media server";
       widget = {
         type = "jellyfin";
+        # Jellyfin 12 dropped the /emby paths the widget's version 1 calls.
+        version = 2;
         key = {
           _secret = "JELLYFIN_API_KEY";
         };
