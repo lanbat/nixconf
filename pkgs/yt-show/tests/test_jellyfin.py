@@ -84,3 +84,26 @@ def test_a_film_carries_its_rating_year_and_quality():
                   "CommunityRating": 8.7, "OfficialRating": "R",
                   "MediaSources": [{"Height": 2160, "VideoRange": "HDR"}]})
     assert item["facts"] == ["★ 8.7", "R", "1999", "4K HDR"]
+
+
+async def test_api_calls_send_the_key_in_the_authorization_header(aiohttp_server, tmp_path):
+    """Jellyfin 12 answers 401 to api_key on an API call: it takes the header."""
+    seen = {}
+    app = web.Application()
+
+    async def items_route(request):
+        seen["auth"] = request.headers.get("Authorization")
+        seen["query"] = dict(request.query)
+        if "api_key" in request.query:
+            return web.Response(status=401)
+        return web.json_response({"Items": [{"Id": "m1", "Name": "The Matrix", "Type": "Movie"}]})
+
+    app.router.add_get("/Items", items_route)
+    server = await aiohttp_server(app)
+    key = tmp_path / "key"
+    key.write_text("secret-key\n")
+    jellyfin = Jellyfin(str(server.make_url("")).rstrip("/"), "http://192.168.1.10:8096", str(key))
+    found = await jellyfin.search("matrix", 5)
+    assert [item["title"] for item in found] == ["The Matrix"]
+    assert seen["auth"] == 'MediaBrowser Token="secret-key"'
+    assert "api_key" not in seen["query"]
