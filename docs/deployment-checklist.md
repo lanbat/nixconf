@@ -1069,6 +1069,11 @@ minutes idle. See "RomM — OIDC login" above for wiring its Authentik client.
 each adapter BlueZ reports. Sensors reflashed to BTHome (pvvx firmware) are
 then discovered without further setup.
 
+If the adapter resets and comes back under another `hciN`, Home Assistant keeps
+scanning under the old name. `ha-bluetooth-watchdog` checks every 5 minutes and
+restarts Home Assistant when that happens
+(`journalctl -u ha-bluetooth-watchdog`).
+
 Stock-firmware Xiaomi sensors broadcast encrypted and need a bind key per
 device, which you can get locally from
 [Mi Activation](https://atc1441.github.io/Temp_universal_mi_activate.html):
