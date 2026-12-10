@@ -1,0 +1,12 @@
+# Gitignored files that scripts/backup-private.sh copies into the private backup,
+# one glob per line, relative to the repository root (`**` matches directories).
+# Tracked files and untracked files that are not ignored need no entry here.
+# Add the glob of any new gitignored file you cannot recreate.
+
+deploy.nix
+deployments/*/deploy.nix
+deployments/*/frigate.nix
+deployments/*/local/**
+secrets/secrets.nix
+firmware/stackchan/sdkconfig.defaults
+firmware/stackchan/sdkconfig.stackchan

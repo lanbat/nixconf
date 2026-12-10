@@ -53,4 +53,19 @@ echo "deploy: acquired lock on '${target}'" >&2
 # Released automatically when the fd closes on exit; explicit for clarity.
 trap 'flock -u 9' EXIT
 
-exec "${deploy_cmd[@]}" --skip-checks "path:.#${target}" "$@"
+status=0
+"${deploy_cmd[@]}" --skip-checks "path:.#${target}" "$@" || status=$?
+
+# After a deploy that went through, refresh the private backup of the config that was
+# just deployed (scripts/backup-private.sh, docs/private-backup.md). It never changes
+# the deploy's exit status, does nothing unless a backup is configured, and is
+# skipped for a dry activation or with PRIVATE_BACKUP=0.
+if [ "$status" -eq 0 ] && [ "${PRIVATE_BACKUP:-1}" != 0 ]; then
+  case " $* " in
+    *" --dry-activate "*) ;;
+    *) "$repo_top/scripts/backup-private.sh" "$target" ||
+         echo "deploy: the private backup did not run cleanly (the deploy itself succeeded)" >&2 ;;
+  esac
+fi
+
+exit "$status"

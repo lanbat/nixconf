@@ -63,6 +63,11 @@ to deploy-rs. When several agents or tabs are working from this repo, use the wr
 rather than calling `deploy` directly — see `~/.config/opencode/skills/repo-ops` for
 the coordination rule.
 
+If a [private backup](private-backup.md) is set up, the wrapper also refreshes it after a
+successful deploy: the gitignored profile, the agenix recipients and any uncommitted work
+are mirrored into a private repository and pushed there when something changed.
+Deploying with plain `deploy` skips that step.
+
 A deploy ships the *working tree's* flake, so tracked files with uncommitted edits
 are included. Don't leave half-finished tracked edits in the main checkout when you
 deploy; finish and commit them first.
