@@ -279,7 +279,8 @@ systemctl status caddy podman-authentik-server postgresql
 The root CA cert is pinned in the repo and available at boot (`/etc/caddy/ca-root.crt`);
 Caddy does not need time to generate it.
 
-From now on, deploy changes from your workstation with `deploy --skip-checks path:.#homelab-server`.
+From now on, deploy changes from your workstation with `deploy --skip-checks path:.#homelab-server`. Use `scripts/deploy-host.sh homelab-server` to also refresh a
+[private backup](private-backup.md) of the profile, which is not in git.
 
 ---
 
